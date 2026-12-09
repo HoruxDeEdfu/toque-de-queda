@@ -788,14 +788,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                   mensaje: "Si ves esto, las notificaciones funcionan. Toca un botón para probar los comandos.",
                   prioridad: 3, etiquetas: ["tada"],
                   acciones: [accion("Estado", "estado")])
-        let contenido = UNMutableNotificationContent()
-        contenido.title = "🌙 Toque de queda"
-        contenido.body = "Así se verán los avisos de 15 y 5 minutos antes del bloqueo."
-        contenido.sound = .default
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: "prueba", content: contenido, trigger: nil)) { err in
-            if let err = err { log("notificación de prueba: \(err.localizedDescription)") }
-        }
+        notificacionMac("🌙 Toque de queda", "Así se verán los avisos de 15 y 5 minutos antes del bloqueo.")
         modeloConfig?.aviso = "Prueba enviada. Revisa el celular y la esquina superior derecha del Mac."
     }
 
@@ -1064,19 +1057,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                     self.mostrarPanelAviso(minutos: minutos)
                     return
                 }
-                let contenido = UNMutableNotificationContent()
-                contenido.title = "🌙 Toque de queda"
-                contenido.body = "El Mac se bloquea en \(minutos) minutos" + (minutos <= 5 ? ". Guarda tu partida." : ".")
-                contenido.sound = .default
-                let solicitud = UNNotificationRequest(identifier: "aviso-\(minutos)", content: contenido, trigger: nil)
-                centro.add(solicitud) { err in
-                    if let err = err {
-                        log("notificación del sistema: \(err.localizedDescription)")
-                        DispatchQueue.main.async { self.mostrarPanelAviso(minutos: minutos) }
-                    }
-                }
+                self.notificacionMac("🌙 Toque de queda",
+                                     "El Mac se bloquea en \(minutos) minutos" + (minutos <= 5 ? ". Guarda tu partida." : "."))
             }
         }
+    }
+
+    /// El vigilante (lanzado por launchd) no puede mostrar notificaciones del sistema: macOS las descarta.
+    /// Abre otra instancia de la app por LaunchServices en modo "mensajero" para que la publique.
+    func notificacionMac(_ titulo: String, _ texto: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-n", "-g", Bundle.main.bundlePath, "--args", "--notificar", titulo, texto]
+        do { try p.run() } catch { log("notificacionMac: \(error.localizedDescription)") }
     }
 
     func mostrarPanelAviso(minutos: Int) {
@@ -1343,6 +1336,28 @@ if !CommandLine.arguments.contains("--agente") {
         }
     }
     _ = semNotif.wait(timeout: .now() + 60)
+
+    // Modo "mensajero": el vigilante (lanzado por launchd) no puede mostrar notificaciones del sistema,
+    // así que abre la app con `open -g … --args --notificar <título> <texto>` y esta instancia la publica.
+    if let i = CommandLine.arguments.firstIndex(of: "--notificar"), CommandLine.arguments.count > i + 2 {
+        let contenido = UNMutableNotificationContent()
+        contenido.title = CommandLine.arguments[i + 1]
+        contenido.body = CommandLine.arguments[i + 2]
+        contenido.sound = .default
+        let semEnvio = DispatchSemaphore(value: 0)
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: contenido, trigger: nil)) { err in
+            if let err = err, let h = FileHandle(forWritingAtPath: dirSoporte.appendingPathComponent("registro.log").path) {
+                h.seekToEndOfFile()
+                h.write(Data("[\(Date())] notificación del sistema: \(err.localizedDescription)\n".utf8))
+                h.closeFile()
+            }
+            semEnvio.signal()
+        }
+        _ = semEnvio.wait(timeout: .now() + 5)
+        Thread.sleep(forTimeInterval: 1)
+        exit(0)
+    }
     let objetivo = "gui/\(getuid())/\(etiquetaAgente)"
     func launchctl(_ args: [String]) -> Int32 {
         let p = Process()
