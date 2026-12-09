@@ -7,6 +7,7 @@ import CoreImage.CIFilterBuiltins
 import CryptoKit
 import Foundation
 import SwiftUI
+import UserNotifications
 
 // MARK: - Rutas y utilidades
 
@@ -500,7 +501,7 @@ final class Suscripcion: NSObject, URLSessionDataDelegate {
 
 // MARK: - App
 
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     var config: Config
     var estado: Estado
     var agenda: Agenda { Agenda(horarios: config.horarios) }
@@ -541,6 +542,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         NSApp.setActivationPolicy(.accessory)
         configurarSenales()
         crearMenuBarra()
+        let centro = UNUserNotificationCenter.current()
+        centro.delegate = self
+        centro.requestAuthorization(options: [.alert, .sound]) { ok, err in
+            log("Permiso de notificaciones: \(ok ? "sí" : "no")\(err.map { " (\($0.localizedDescription))" } ?? "")")
+        }
         // En modo .common los temporizadores siguen corriendo aunque haya un diálogo abierto
         // (así nadie evita el bloqueo dejando abierta la ventana del PIN).
         let t1 = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
@@ -1033,7 +1039,39 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         }
     }
 
+    /// Muestra las notificaciones aunque la app esté "activa".
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    /// Aviso de 15 y 5 minutos: notificación normal de macOS. Si las notificaciones están desactivadas
+    /// para la app (o alguien las apagó), usa el aviso flotante propio para que no se pierda.
     func mostrarAviso(minutos: Int) {
+        let centro = UNUserNotificationCenter.current()
+        centro.getNotificationSettings { ajustes in
+            DispatchQueue.main.async {
+                let permitido = ajustes.authorizationStatus == .authorized || ajustes.authorizationStatus == .provisional
+                guard permitido, ajustes.alertSetting == .enabled else {
+                    self.mostrarPanelAviso(minutos: minutos)
+                    return
+                }
+                let contenido = UNMutableNotificationContent()
+                contenido.title = "🌙 Toque de queda"
+                contenido.body = "El Mac se bloquea en \(minutos) minutos" + (minutos <= 5 ? ". Guarda tu partida." : ".")
+                contenido.sound = .default
+                let solicitud = UNNotificationRequest(identifier: "aviso-\(minutos)", content: contenido, trigger: nil)
+                centro.add(solicitud) { err in
+                    if let err = err {
+                        log("notificación del sistema: \(err.localizedDescription)")
+                        DispatchQueue.main.async { self.mostrarPanelAviso(minutos: minutos) }
+                    }
+                }
+            }
+        }
+    }
+
+    func mostrarPanelAviso(minutos: Int) {
         let texto = minutos == 1 ? "en 1 minuto" : "en \(minutos) minutos"
         let extra = minutos <= 5 ? " Guarda tu partida." : ""
         crearPanel(texto: "🌙  El Mac se bloquea \(texto).\(extra)", ancho: 560, alto: 64, tam: 17)
