@@ -788,7 +788,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                   mensaje: "Si ves esto, las notificaciones funcionan. Toca un botón para probar los comandos.",
                   prioridad: 3, etiquetas: ["tada"],
                   acciones: [accion("Estado", "estado")])
-        modeloConfig?.aviso = "Prueba enviada. Revisa el celular."
+        let contenido = UNMutableNotificationContent()
+        contenido.title = "🌙 Toque de queda"
+        contenido.body = "Así se verán los avisos de 15 y 5 minutos antes del bloqueo."
+        contenido.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "prueba", content: contenido, trigger: nil)) { err in
+            if let err = err { log("notificación de prueba: \(err.localizedDescription)") }
+        }
+        modeloConfig?.aviso = "Prueba enviada. Revisa el celular y la esquina superior derecha del Mac."
     }
 
     // MARK: Bloqueo
@@ -1324,6 +1332,17 @@ if CommandLine.arguments.contains("--verificar") {
 // Abierta a mano (Launchpad, Spotlight, Finder): no es el proceso que vigila.
 // Se asegura de que el vigilante esté corriendo, le pide abrir la configuración y se cierra.
 if !CommandLine.arguments.contains("--agente") {
+    // Abierta por LaunchServices (como app normal): aquí macOS sí muestra la pregunta de permiso
+    // de notificaciones. El permiso queda guardado para la app y lo usa también el vigilante.
+    let semNotif = DispatchSemaphore(value: 0)
+    UNUserNotificationCenter.current().getNotificationSettings { ajustes in
+        guard ajustes.authorizationStatus == .notDetermined else { semNotif.signal(); return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, err in
+            log("Permiso de notificaciones (app): \(ok ? "sí" : "no")\(err.map { " (\($0.localizedDescription))" } ?? "")")
+            semNotif.signal()
+        }
+    }
+    _ = semNotif.wait(timeout: .now() + 60)
     let objetivo = "gui/\(getuid())/\(etiquetaAgente)"
     func launchctl(_ args: [String]) -> Int32 {
         let p = Process()
