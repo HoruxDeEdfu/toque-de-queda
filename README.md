@@ -16,7 +16,7 @@ No necesitas crear otro usuario: funciona como un **doble factor que solo existe
 
 - 🕙 **Horarios configurables**: por ejemplo, domingo a jueves de 10:00 p. m. a 6:00 a. m.
 - 🔒 **Pantalla de bloqueo** que cubre todo (incluidos juegos en pantalla completa), impide cambiar de app y silencia el audio.
-- 🙋 **"Pedir permiso"**: te llega una notificación al celular con **Dar 30 min**, **Hasta mañana** o **Rechazar**.
+- 🙋 **"Pedir permiso"** (una sola vez por noche): te llega una notificación al celular con **Dar 30 min**, **Hasta mañana** o **Rechazar**.
 - 📱 **Bloqueo a pedido** desde el celular, a cualquier hora.
 - ✉️ **Correo de respaldo** con enlaces para aprobar.
 - 🔑 **PIN de adulto** para desbloquear sin celular ni internet.

@@ -81,6 +81,8 @@ struct Estado: Codable {
     var bloqueoManual = false
     var ultimoId: String?
     var ultimoTiempo: Int?
+    /// Ya se usó la única solicitud de permiso de este periodo de bloqueo.
+    var solicitudEnviada: Bool?
 }
 
 func cargar<T: Decodable>(_ t: T.Type, _ url: URL) -> T? {
@@ -512,7 +514,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     var mensajeEstado = ""
     var avisosMostrados = Set<String>()
     var panelAviso: NSPanel?
-    var ultimaSolicitud: Date?
+    weak var botonPermiso: NSButton?
     var fallosPin = 0
     var pinBloqueadoHasta: Date?
     var estabaSilenciado: Bool?
@@ -589,6 +591,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             if ticks % 10 == 0, config.silenciarAudio ?? true { osascript("set volume with output muted") }
         } else if activo {
             revisarAvisos()
+        }
+        if estado.solicitudEnviada == true, !estado.bloqueoManual, agenda.finActual(reloj.ahora) == nil {
+            estado.solicitudEnviada = nil  // terminó el periodo: la próxima vez puede volver a pedir
+            guardarEstado()
         }
     }
 
@@ -772,8 +778,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         notificar(titulo: "Prueba desde \(config.nombreEquipo)",
                   mensaje: "Si ves esto, las notificaciones funcionan. Toca un botón para probar los comandos.",
                   prioridad: 3, etiquetas: ["tada"],
-                  acciones: [accion("Estado", "estado")], correo: true)
-        modeloConfig?.aviso = "Prueba enviada. Revisa el celular" + (modeloConfig?.correo.isEmpty == false ? " y el correo." : ".")
+                  acciones: [accion("Estado", "estado")])
+        modeloConfig?.aviso = "Prueba enviada. Revisa el celular."
     }
 
     // MARK: Bloqueo
@@ -894,6 +900,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             let boton = NSButton(title: "Pedir permiso para seguir", target: self, action: #selector(pedirPermiso))
             boton.bezelStyle = .rounded
             boton.controlSize = .large
+            botonPermiso = boton
             pila.addArrangedSubview(boton)
             pila.addArrangedSubview(estadoL)
             pila.setCustomSpacing(70, after: estadoL)
@@ -926,26 +933,44 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         else if let fin = agenda.finActual(ahora) { t += " · Se desbloquea a las \(hora(fin))" }
         etiquetasHora.forEach { $0.stringValue = t }
         etiquetasEstado.forEach { $0.stringValue = mensajeEstado }
+        botonPermiso?.isEnabled = estado.solicitudEnviada != true
     }
 
     // MARK: Acciones en la pantalla de bloqueo
 
+    /// Solo se permite UNA solicitud por periodo de bloqueo (se libera cuando termina el toque de queda).
+    /// Si no se pudo entregar (sin internet), se devuelve para que se pueda intentar otra vez.
     @objc func pedirPermiso() {
-        let ahora = reloj.ahora
-        if let u = ultimaSolicitud, ahora.timeIntervalSince(u) < 120 {
-            mensajeEstado = "Ya enviaste una solicitud. Espera la respuesta."
+        guard estado.solicitudEnviada != true else {
+            mensajeEstado = "Ya usaste tu solicitud de esta noche."
             actualizarTextos()
             return
         }
-        ultimaSolicitud = ahora
+        let ahora = reloj.ahora
+        estado.solicitudEnviada = true
+        guardarEstado()
+        mensajeEstado = "Enviando solicitud…"
+        actualizarTextos()
         notificar(titulo: "Piden más tiempo en \(config.nombreEquipo)",
-                  mensaje: "Alguien quiere seguir usando el Mac (\(hora(ahora))).",
+                  mensaje: "Alguien quiere seguir usando el Mac (\(hora(ahora))). Es su única solicitud de esta noche.",
                   prioridad: 5, etiquetas: ["raising_hand"],
                   acciones: [accion("Dar 30 min", "dar 30"), accion("Hasta mañana", "desbloquear"),
                              accion("Rechazar", "rechazar")],
-                  correo: true)
-        mensajeEstado = "Solicitud enviada. La respuesta aparecerá aquí."
-        actualizarTextos()
+                  correo: true) { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if ok {
+                    if self.mensajeEstado == "Enviando solicitud…" {
+                        self.mensajeEstado = "Solicitud enviada. La respuesta aparecerá aquí."
+                    }
+                } else {
+                    self.estado.solicitudEnviada = nil
+                    self.guardarEstado()
+                    self.mensajeEstado = "No se pudo enviar (¿sin internet?). Intenta de nuevo."
+                }
+                self.actualizarTextos()
+            }
+        }
     }
 
     @objc func probarPin(_ campo: NSSecureTextField) {
@@ -1032,7 +1057,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 
     func notificar(titulo: String, mensaje: String, prioridad: Int = 3, etiquetas: [String] = [],
-                   acciones: [[String: Any]] = [], correo: Bool = false, esperar: Bool = false) {
+                   acciones: [[String: Any]] = [], correo: Bool = false, esperar: Bool = false,
+                   alTerminar: ((Bool) -> Void)? = nil) {
         var cuerpo: [String: Any] = ["topic": config.temaAlertas, "title": titulo,
                                      "message": mensaje, "priority": prioridad]
         if !etiquetas.isEmpty { cuerpo["tags"] = etiquetas }
@@ -1047,14 +1073,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             if !enlaces.isEmpty { cuerpo["message"] = mensaje + "\n\n" + enlaces.joined(separator: "\n") }
         }
         let sem = esperar ? DispatchSemaphore(value: 0) : nil
-        enviar(cuerpo, reintentos: 2) { sem?.signal() }
+        enviar(cuerpo, reintentos: 2) { ok in alTerminar?(ok); sem?.signal() }
         _ = sem?.wait(timeout: .now() + 4)
     }
 
     /// Publica en ntfy. Si ntfy rechaza el correo (ntfy.sh permite pocos al día), reenvía sin correo
     /// para que al menos llegue al celular; si es un límite de velocidad, reintenta en unos segundos.
-    func enviar(_ cuerpo: [String: Any], reintentos: Int, listo: @escaping () -> Void) {
-        guard let url = URL(string: config.servidor) else { listo(); return }
+    func enviar(_ cuerpo: [String: Any], reintentos: Int, listo: @escaping (Bool) -> Void) {
+        guard let url = URL(string: config.servidor) else { listo(false); return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 10
@@ -1082,7 +1108,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                     return
                 }
             }
-            listo()
+            listo(err == nil && (200..<300).contains(codigo))
         }.resume()
     }
 
