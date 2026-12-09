@@ -71,7 +71,8 @@ struct Config: Codable {
         Horario(dias: ["vie", "sab"], desde: "23:30", hasta: "07:00"),
     ]
     var pinEmergenciaSHA256 = ""
-    var avisosMinutos: [Int]? = [10, 1]
+    var avisosMinutos: [Int]?                  // formato anterior; ya no se usa
+    var avisosSegundos: [Int]? = [900, 300, 30]
     var cerrarApps: [String]? = []
     var silenciarAudio: Bool? = true
 }
@@ -514,6 +515,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     var mensajeEstado = ""
     var avisosMostrados = Set<String>()
     var panelAviso: NSPanel?
+    var etiquetaAviso: NSTextField?
+    var cuentaHasta: Date?
     weak var botonPermiso: NSButton?
     var fallosPin = 0
     var pinBloqueadoHasta: Date?
@@ -787,6 +790,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     func activarBloqueo() {
         bloqueado = true
         mensajeEstado = ""
+        ocultarAviso()
         if NSApp.modalWindow != nil { NSApp.abortModal() }
         ventanaConfig?.close()
         NSApp.setActivationPolicy(.regular)
@@ -998,29 +1002,70 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
 
     // MARK: Avisos previos
 
-    func revisarAvisos() {
-        let ahora = reloj.ahora
+    func proximoBloqueo(_ ahora: Date) -> Date? {
         var proximo = agenda.proximoInicio(ahora)
         if let a = estado.aprobadoHasta, a > ahora,
            estado.bloqueoManual || agenda.finActual(a) != nil,
            proximo == nil || a < proximo! {
             proximo = a
         }
+        return proximo
+    }
+
+    /// Avisos antes del bloqueo (segundos antes). Los de 60 s o menos muestran conteo regresivo.
+    func revisarAvisos() {
+        let ahora = reloj.ahora
+        let proximo = proximoBloqueo(ahora)
+        // Conteo en curso: se actualiza cada segundo, o se quita si el bloqueo se aplazó (p. ej. le diste permiso).
+        if let fin = cuentaHasta {
+            if fin != proximo { ocultarAviso() } else { actualizarCuenta(ahora) }
+        }
         guard let p = proximo else { return }
         let faltan = p.timeIntervalSince(ahora)
-        for m in config.avisosMinutos ?? [10, 1] {
-            let clave = "\(Int(p.timeIntervalSince1970))-\(m)"
-            if faltan <= Double(m * 60), faltan > Double(m * 60) - 90, !avisosMostrados.contains(clave) {
+        for seg in config.avisosSegundos ?? [900, 300, 30] {
+            let clave = "\(Int(p.timeIntervalSince1970))-\(seg)"
+            let enVentana = seg <= 60 ? (faltan <= Double(seg) && faltan > 0)
+                                      : (faltan <= Double(seg) && faltan > Double(seg) - 90)
+            if enVentana, !avisosMostrados.contains(clave) {
                 avisosMostrados.insert(clave)
-                mostrarAviso(m)
+                if seg <= 60 { mostrarCuenta(hasta: p) } else { mostrarAviso(minutos: (seg + 59) / 60) }
             }
         }
     }
 
-    func mostrarAviso(_ min: Int) {
+    func mostrarAviso(minutos: Int) {
+        let texto = minutos == 1 ? "en 1 minuto" : "en \(minutos) minutos"
+        let extra = minutos <= 5 ? " Guarda tu partida." : ""
+        crearPanel(texto: "🌙  El Mac se bloquea \(texto).\(extra)", ancho: 560, alto: 64, tam: 17)
+        cuentaHasta = nil
+        let panel = panelAviso
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self, weak panel] in
+            if self?.panelAviso === panel, self?.cuentaHasta == nil { self?.ocultarAviso() }
+        }
+    }
+
+    func mostrarCuenta(hasta fin: Date) {
+        crearPanel(texto: "", ancho: 460, alto: 96, tam: 30)
+        cuentaHasta = fin
+        actualizarCuenta(reloj.ahora)
+    }
+
+    func actualizarCuenta(_ ahora: Date) {
+        guard let fin = cuentaHasta else { return }
+        let seg = max(0, Int(fin.timeIntervalSince(ahora).rounded(.up)))
+        etiquetaAviso?.stringValue = "🌙  Se bloquea en \(seg) s"
+    }
+
+    func ocultarAviso() {
         panelAviso?.orderOut(nil)
+        panelAviso = nil
+        etiquetaAviso = nil
+        cuentaHasta = nil
+    }
+
+    func crearPanel(texto: String, ancho: CGFloat, alto: CGFloat, tam: CGFloat) {
+        ocultarAviso()
         guard let pantalla = NSScreen.main else { return }
-        let ancho: CGFloat = 560, alto: CGFloat = 64
         let marco = NSRect(x: pantalla.frame.midX - ancho / 2, y: pantalla.visibleFrame.maxY - alto - 16,
                            width: ancho, height: alto)
         let p = NSPanel(contentRect: marco, styleMask: [.borderless, .nonactivatingPanel],
@@ -1035,8 +1080,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         fondo.wantsLayer = true
         fondo.layer?.backgroundColor = NSColor(srgbRed: 0.1, green: 0.1, blue: 0.22, alpha: 0.96).cgColor
         fondo.layer?.cornerRadius = 16
-        let texto = min == 1 ? "en 1 minuto" : "en \(min) minutos"
-        let l = etiqueta("🌙  El Mac se bloquea \(texto). Guarda tu partida.", tam: 17, peso: .semibold)
+        let l = etiqueta(texto, tam: tam, peso: .semibold)
+        l.font = .monospacedDigitSystemFont(ofSize: tam, weight: .semibold)  // los números no "bailan"
         l.translatesAutoresizingMaskIntoConstraints = false
         fondo.addSubview(l)
         NSLayoutConstraint.activate([
@@ -1046,7 +1091,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         p.contentView = fondo
         p.orderFrontRegardless()
         panelAviso = p
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak p] in p?.orderOut(nil) }
+        etiquetaAviso = l
     }
 
     // MARK: ntfy (notificaciones y comandos)

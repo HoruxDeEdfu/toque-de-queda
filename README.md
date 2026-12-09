@@ -20,7 +20,7 @@ No necesitas crear otro usuario: funciona como un **doble factor que solo existe
 - 📱 **Bloqueo a pedido** desde el celular, a cualquier hora.
 - ✉️ **Correo de respaldo** con enlaces para aprobar.
 - 🔑 **PIN de adulto** para desbloquear sin celular ni internet.
-- ⏰ **Avisos** 10 minutos y 1 minuto antes del bloqueo ("guarda tu partida").
+- ⏰ **Avisos** 15 minutos y 5 minutos antes del bloqueo ("guarda tu partida"), y conteo regresivo en los últimos 30 segundos.
 - 🚨 **Alertas** si alguien detiene el control o falla el PIN varias veces.
 - 🛟 **Seguro ante fallas**: si la app falla, el Mac queda *desbloqueado*. Nunca te deja por fuera.
 
