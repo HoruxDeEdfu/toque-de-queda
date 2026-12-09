@@ -425,6 +425,76 @@ func etiqueta(_ t: String, tam: CGFloat, peso: NSFont.Weight = .regular, color: 
     return l
 }
 
+// MARK: - Suscripción a ntfy (flujo JSON de larga duración)
+
+final class Suscripcion: NSObject, URLSessionDataDelegate {
+    private var sesion: URLSession!
+    private var tarea: URLSessionDataTask?
+    private var bufer = Data()
+    private var espera: TimeInterval = 2
+    private var generacion = 0
+    let construirURL: () -> URL?
+    let alConectar: (HTTPURLResponse) -> Void
+    let alRecibir: ([String: Any]) -> Void
+
+    init(construirURL: @escaping () -> URL?, alConectar: @escaping (HTTPURLResponse) -> Void,
+         alRecibir: @escaping ([String: Any]) -> Void) {
+        self.construirURL = construirURL
+        self.alConectar = alConectar
+        self.alRecibir = alRecibir
+        super.init()
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 150        // ntfy manda "keepalive" cada ~45 s; si no llega nada, reconecta
+        cfg.timeoutIntervalForResource = 7 * 24 * 3600
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        sesion = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
+    }
+
+    func conectar() {
+        tarea?.cancel()
+        bufer = Data()
+        generacion += 1
+        guard let url = construirURL() else { return }
+        tarea = sesion.dataTask(with: url)
+        tarea?.resume()
+    }
+
+    func reconectar() {
+        espera = 2
+        conectar()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let h = response as? HTTPURLResponse {
+            alConectar(h)
+            if h.statusCode == 200 { espera = 2 } else { log("suscripción: HTTP \(h.statusCode)") }
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard dataTask === tarea else { return }
+        bufer.append(data)
+        while let i = bufer.firstIndex(of: 0x0A) {
+            let linea = bufer.subdata(in: bufer.startIndex..<i)
+            bufer.removeSubrange(bufer.startIndex...i)
+            if let obj = try? JSONSerialization.jsonObject(with: linea) as? [String: Any] { alRecibir(obj) }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard task === tarea else { return }
+        log("suscripción cerrada (\(error?.localizedDescription ?? "fin")); reintento en \(Int(espera)) s")
+        let g = generacion
+        DispatchQueue.main.asyncAfter(deadline: .now() + espera) { [weak self] in
+            guard let self = self, self.generacion == g else { return }
+            self.conectar()
+        }
+        espera = min(espera * 2, 60)
+    }
+}
+
 // MARK: - App
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
@@ -443,7 +513,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     var avisosMostrados = Set<String>()
     var panelAviso: NSPanel?
     var ultimaSolicitud: Date?
-    var consultando = false
     var fallosPin = 0
     var pinBloqueadoHasta: Date?
     var estabaSilenciado: Bool?
@@ -470,9 +539,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         // En modo .common los temporizadores siguen corriendo aunque haya un diálogo abierto
         // (así nadie evita el bloqueo dejando abierta la ventana del PIN).
         let t1 = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        let t2 = Timer(timeInterval: 4, repeats: true) { [weak self] _ in self?.consultarComandos() }
         RunLoop.main.add(t1, forMode: .common)
-        RunLoop.main.add(t2, forMode: .common)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(abrirDesdeApp),
             name: notifAbrir, object: nil, suspensionBehavior: .deliverImmediately)
         NotificationCenter.default.addObserver(self, selector: #selector(pantallasCambiaron),
@@ -486,7 +553,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                       mensaje: "El control de \(config.nombreEquipo) se volvió a iniciar durante un bloqueo.",
                       prioridad: 4, etiquetas: ["warning"])
         }
-        consultarComandos()
+        suscripcion.conectar()
         tick()
         log("Iniciado")
     }
@@ -668,8 +735,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                       mensaje: "El toque de queda de \(config.nombreEquipo) ahora usa otro tema. Escanea el QR nuevo y "
                           + "elimina esta suscripción.", prioridad: 3, etiquetas: ["wave"])
         }
+        let temaAnterior = config.temaComandos
         config.temaAlertas = m.temaAlertas
         config.temaComandos = m.temaComandos
+        if config.temaComandos != temaAnterior {
+            estado.ultimoId = nil
+            estado.ultimoTiempo = nil
+            guardarEstado()
+        }
         config.horarios = horarios
         config.correo = correo.isEmpty ? nil : correo
         let nombre = m.nombreEquipo.trimmingCharacters(in: .whitespaces)
@@ -679,6 +752,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         config.silenciarAudio = m.silenciar
         if cambiaPIN { config.pinEmergenciaSHA256 = hashPIN(m.pinNuevo) }
         guardar(config, urlConfig)
+        if config.temaComandos != temaAnterior { suscripcion.reconectar() }
         ventanaConfig?.close()
 
         let resumen = m.horarios.map(\.resumen).joined(separator: "\n")
@@ -770,7 +844,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 
     @objc func pantallasCambiaron() { if bloqueado { crearVentanas() } }
-    @objc func desperto() { consultarComandos(); tick() }
+    @objc func desperto() { suscripcion.reconectar(); tick() }
 
     func crearVentanas() {
         ventanas.forEach { $0.orderOut(nil) }
@@ -972,55 +1046,72 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             }
             if !enlaces.isEmpty { cuerpo["message"] = mensaje + "\n\n" + enlaces.joined(separator: "\n") }
         }
-        guard let url = URL(string: config.servidor) else { return }
+        let sem = esperar ? DispatchSemaphore(value: 0) : nil
+        enviar(cuerpo, reintentos: 2) { sem?.signal() }
+        _ = sem?.wait(timeout: .now() + 4)
+    }
+
+    /// Publica en ntfy. Si ntfy rechaza el correo (ntfy.sh permite pocos al día), reenvía sin correo
+    /// para que al menos llegue al celular; si es un límite de velocidad, reintenta en unos segundos.
+    func enviar(_ cuerpo: [String: Any], reintentos: Int, listo: @escaping () -> Void) {
+        guard let url = URL(string: config.servidor) else { listo(); return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: cuerpo)
-        let sem = esperar ? DispatchSemaphore(value: 0) : nil
-        URLSession.shared.dataTask(with: req) { _, resp, err in
-            if let err = err { log("notificar: \(err.localizedDescription)") }
-            else if let h = resp as? HTTPURLResponse, h.statusCode >= 300 { log("notificar: HTTP \(h.statusCode)") }
-            sem?.signal()
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            let codigo = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let err = err {
+                log("notificar: \(err.localizedDescription)")
+            } else if codigo >= 300 {
+                let detalle = data.flatMap { String(data: $0, encoding: .utf8) }?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                log("notificar: HTTP \(codigo) \(detalle)")
+                if reintentos > 0 {
+                    var otro = cuerpo
+                    var demora: TimeInterval = 6
+                    if otro["email"] != nil && (codigo == 429 || codigo == 400) {
+                        otro["email"] = nil
+                        demora = 0
+                        log("notificar: reenviando sin correo")
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + demora) {
+                        self.enviar(otro, reintentos: reintentos - 1, listo: listo)
+                    }
+                    return
+                }
+            }
+            listo()
         }.resume()
-        _ = sem?.wait(timeout: .now() + 4)
     }
 
-    func consultarComandos() {
-        if consultando { return }
-        let since = estado.ultimoId ?? String(inicio)
-        guard let url = URL(string: "\(config.servidor)/\(config.temaComandos)/json?poll=1&since=\(since)") else { return }
-        consultando = true
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 10
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        URLSession.shared.dataTask(with: req) { data, resp, _ in
-            DispatchQueue.main.async { self.procesarRespuesta(data, resp) }
-        }.resume()
-    }
+    // MARK: Comandos desde el celular (una sola conexión abierta con ntfy, sin sondeo)
 
-    func procesarRespuesta(_ data: Data?, _ resp: URLResponse?) {
-        consultando = false
-        if let h = resp as? HTTPURLResponse, let ds = h.value(forHTTPHeaderField: "Date"),
-           let d = fechaHTTP.date(from: ds) {
-            reloj.sincronizar(d)
+    lazy var suscripcion = Suscripcion(
+        construirURL: { [unowned self] in
+            URL(string: "\(self.config.servidor)/\(self.config.temaComandos)/json?since=\(self.estado.ultimoId ?? String(self.inicio))")
+        },
+        alConectar: { [unowned self] h in
+            if let ds = h.value(forHTTPHeaderField: "Date"), let d = fechaHTTP.date(from: ds) { self.reloj.sincronizar(d) }
+        },
+        alRecibir: { [unowned self] obj in self.procesarEvento(obj) })
+
+    func procesarEvento(_ obj: [String: Any]) {
+        let evento = obj["event"] as? String
+        guard let t = obj["time"] as? Int else { return }
+        if evento == "open" || evento == "keepalive" {
+            reloj.sincronizar(Date(timeIntervalSince1970: TimeInterval(t)))  // hora del servidor
+            return
         }
-        guard let data = data, let texto = String(data: data, encoding: .utf8) else { return }
+        guard evento == "message", let id = obj["id"] as? String else { return }
+        if id == estado.ultimoId || t < (estado.ultimoTiempo ?? 0) { return }
+        estado.ultimoId = id
+        estado.ultimoTiempo = t
         let limite = Int(reloj.ahora.timeIntervalSince1970) - 900  // ignora comandos de hace más de 15 min
-        var cambio = false
-        for linea in texto.split(separator: "\n") {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(linea.utf8)) as? [String: Any],
-                  obj["event"] as? String == "message",
-                  let id = obj["id"] as? String,
-                  let t = obj["time"] as? Int else { continue }
-            if id == estado.ultimoId || t < (estado.ultimoTiempo ?? 0) { continue }
-            estado.ultimoId = id
-            estado.ultimoTiempo = t
-            cambio = true
-            if t >= limite && activo { ejecutar((obj["message"] as? String) ?? "") }
-        }
-        if cambio { guardarEstado(); tick() }
+        if t >= limite && activo { ejecutar((obj["message"] as? String) ?? "") }
+        guardarEstado()
+        tick()
     }
 
     func descripcionEstado() -> String {
