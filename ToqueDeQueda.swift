@@ -788,7 +788,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                   mensaje: "Si ves esto, las notificaciones funcionan. Toca un botón para probar los comandos.",
                   prioridad: 3, etiquetas: ["tada"],
                   acciones: [accion("Estado", "estado")])
-        notificacionMac("🌙 Toque de queda", "Así se verán los avisos de 15 y 5 minutos antes del bloqueo.")
+        notificacionMac("Toque de queda", "Así se verán los avisos de 15 y 5 minutos antes del bloqueo.")
         modeloConfig?.aviso = "Prueba enviada. Revisa el celular y la esquina superior derecha del Mac."
     }
 
@@ -1057,7 +1057,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                     self.mostrarPanelAviso(minutos: minutos)
                     return
                 }
-                self.notificacionMac("🌙 Toque de queda",
+                self.notificacionMac("Toque de queda",
                                      "El Mac se bloquea en \(minutos) minutos" + (minutos <= 5 ? ". Guarda tu partida." : "."))
             }
         }
