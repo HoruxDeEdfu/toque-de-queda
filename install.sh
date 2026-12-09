@@ -54,6 +54,7 @@ cat > "$PLIST" <<PL
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>com.toquedequeda.app</string></array>
   <key>ProgramArguments</key><array><string>$BIN</string><string>--agente</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
