@@ -9,6 +9,8 @@ de bloqueo está puesta y no se quita. Van de lo más fácil a lo más drástico
    (clave `temaComandos`). Guarda este enlace en un lugar seguro, **fuera del Mac**.
 2. **Correo:** abre el enlace *Hasta mañana* de la solicitud que llegó al correo de respaldo.
 3. **PIN de adulto:** escríbelo en el campo de la pantalla de bloqueo. Funciona sin internet.
+   Si el Mac se apagó con el bloqueo puesto y arranca sin internet, la pantalla dice
+   *Esperando internet para confirmar la hora*: conecta el Wi-Fi o usa el PIN.
 4. **SSH** (por ejemplo por Tailscale desde el celular, con Termux):
    ```bash
    launchctl bootout gui/$(id -u)/com.toquedequeda.agente   # lo apaga hasta el próximo inicio de sesión
